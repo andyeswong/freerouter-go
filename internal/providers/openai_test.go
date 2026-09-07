@@ -378,3 +378,29 @@ func TestChatToSSEShape(t *testing.T) {
 		t.Fatalf("ParseUsage on synthetic SSE = %+v", u)
 	}
 }
+
+func TestPrepareBodyInjectsReasoningContentForDeepSeek(t *testing.T) {
+	m := models.LlmModel{Provider: "deepseek", ModelID: "deepseek-v4-flash"}
+	raw := `{"model":"auto","messages":[
+	 {"role":"user","content":"click"},
+	 {"role":"assistant","content":null,"tool_calls":[{"id":"c1","type":"function","function":{"name":"act","arguments":"{}"}}]},
+	 {"role":"tool","tool_call_id":"c1","content":"ok"}]}`
+	out, err := PrepareBody(m, []byte(raw))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var body map[string]any
+	_ = json.Unmarshal(out, &body)
+	msgs := body["messages"].([]any)
+	as := msgs[1].(map[string]any)
+	if v, has := as["reasoning_content"]; !has || v != "" {
+		t.Fatalf("reasoning_content not injected: %v", as)
+	}
+	// Non-deepseek providers must stay untouched.
+	out2, _ := PrepareBody(models.LlmModel{Provider: "minimax", ModelID: "MiniMax-M3"}, []byte(raw))
+	var b2 map[string]any
+	_ = json.Unmarshal(out2, &b2)
+	if _, has := b2["messages"].([]any)[1].(map[string]any)["reasoning_content"]; has {
+		t.Fatal("reasoning_content leaked into non-deepseek provider")
+	}
+}

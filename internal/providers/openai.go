@@ -423,6 +423,28 @@ func PrepareBody(m models.LlmModel, rawBody []byte) ([]byte, error) {
 	// anything else appends to messages.
 	flattenContentBlocks(body)
 
+	// DeepSeek's thinking mode refuses a tool roundtrip unless the assistant's
+	// reasoning_content is passed back — and stateless chat clients never keep
+	// it (the very reason tools_ok was false for DeepSeek). Measured
+	// 2026-09-07: an EMPTY reasoning_content satisfies the check on both v4
+	// flash and pro, so inject one into assistant tool-call turns lacking it.
+	if m.Provider == "deepseek" {
+		if msgs, ok := body["messages"].([]any); ok {
+			for _, mi := range msgs {
+				msg, ok := mi.(map[string]any)
+				if !ok || msg["role"] != "assistant" {
+					continue
+				}
+				if tcs, ok := msg["tool_calls"].([]any); !ok || len(tcs) == 0 {
+					continue
+				}
+				if _, has := msg["reasoning_content"]; !has {
+					msg["reasoning_content"] = ""
+				}
+			}
+		}
+	}
+
 	// Structured output for a model that doesn't implement it: carry the schema
 	// as an instruction and drop the field, which would otherwise earn a 400
 	// from DeepSeek or be silently ignored elsewhere. Appended LAST for recency,
