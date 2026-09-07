@@ -92,6 +92,16 @@ type LlmModel struct {
 	// provider. Requests without response_format ignore this flag entirely.
 	JSONSchemaOK bool `gorm:"index;default:false" json:"json_schema_ok"`
 
+	// VisionOK = the model accepts image_url content parts (multimodal input).
+	// Measured 2026-09-07 against every provider in the vademécum: MiniMax-M3
+	// and gpt-6-astra see the image; glm-5.2/minimax-m2.7 (Ollama Cloud) 400
+	// with "this model does not support image input"; DeepSeek is the trap —
+	// it answers 200 and silently DROPS the image (flash says "I can't see the
+	// image", pro burns thousands of reasoning tokens about an image it never
+	// saw). A request carrying images must therefore be routed only to models
+	// explicitly marked capable. Default false.
+	VisionOK bool `gorm:"index;default:false" json:"vision_ok"`
+
 	Enabled bool   `gorm:"index" json:"enabled"`
 	Health  Health `gorm:"default:unknown" json:"health"`
 	LatencyP50Ms int `json:"latency_p50_ms"`

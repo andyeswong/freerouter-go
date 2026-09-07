@@ -14,6 +14,7 @@ func (r *Repo) AutoMigrate() error { return r.db.AutoMigrate(&LlmModel{}) }
 type CandidateQuery struct {
 	Tier               Tier    // minimum capability the request needs
 	HasTools           bool    // request carries function-calling tools → only ToolsOK models
+	RequiresVision     bool    // request carries image_url parts → only VisionOK models
 	RequiresJSONSchema bool    // response_format=json_schema → only JSONSchemaOK models
 	ContextChars       int     // total chars across ALL messages; 0 = skip context filter
 	MaxOutput          int     // tokens to reserve for the completion
@@ -40,6 +41,12 @@ func (r *Repo) CandidatesFor(q CandidateQuery) ([]LlmModel, error) {
 	if q.HasTools {
 		// Exclude models that break stateless function-calling clients.
 		tx = tx.Where("tools_ok = ?", true)
+	}
+	if q.RequiresVision {
+		// Hard filter: a text-only model doesn't fail loudly on images —
+		// DeepSeek answers 200 and silently drops them (measured 2026-09-07),
+		// which is worse than an error.
+		tx = tx.Where("vision_ok = ?", true)
 	}
 	if q.RequiresJSONSchema {
 		// NOT a hard filter on json_schema_ok: measured 2026-07-28, no provider
@@ -116,6 +123,21 @@ func (r *Repo) Get(id uint) (*LlmModel, error) {
 	return &m, r.db.First(&m, id).Error
 }
 
-func (r *Repo) Create(m *LlmModel) error { return r.db.Create(m).Error }
+// Create inserts the model and then Saves it with the caller's capability
+// flags restored. Two traps compose here (both measured in prod 2026-09-07
+// creating gpt-6-astra): (1) a bool with a gorm default (ToolsOK default:true)
+// is OMITTED from the INSERT when the struct carries the zero value, so the
+// column default silently flips an explicit tools_ok:false to true; (2) Create
+// then refreshes the struct from the DB (RETURNING), overwriting the caller's
+// false — so a naive follow-up Save persists the flipped value right back.
+// Snapshot the flags before Create, restore them, then Save every column.
+func (r *Repo) Create(m *LlmModel) error {
+	toolsOK, jsonOK, visionOK := m.ToolsOK, m.JSONSchemaOK, m.VisionOK
+	if err := r.db.Create(m).Error; err != nil {
+		return err
+	}
+	m.ToolsOK, m.JSONSchemaOK, m.VisionOK = toolsOK, jsonOK, visionOK
+	return r.db.Save(m).Error
+}
 func (r *Repo) Save(m *LlmModel) error   { return r.db.Save(m).Error }
 func (r *Repo) Delete(id uint) error     { return r.db.Delete(&LlmModel{}, id).Error }

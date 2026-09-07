@@ -25,6 +25,10 @@ import (
 type Message struct {
 	Role    string `json:"role"`
 	Content string `json:"content"`
+	// Images counts image_url content parts seen while flattening. The text
+	// flattening drops them (they carry no text), so without this counter the
+	// router would be blind to vision requests.
+	Images int `json:"-"`
 }
 
 func (m *Message) UnmarshalJSON(b []byte) error {
@@ -58,6 +62,10 @@ func (m *Message) UnmarshalJSON(b []byte) error {
 	}
 	var parts []string
 	for _, blk := range blocks {
+		if t, _ := blk["type"].(string); t == "image_url" {
+			m.Images++
+			continue
+		}
 		if text, ok := BlockText(blk); ok {
 			parts = append(parts, text)
 		}
@@ -255,6 +263,20 @@ func (r ChatRequest) HasTools() bool {
 	return false
 }
 
+// HasImages reports whether any message carries image_url content parts —
+// such a request must be routed only to VisionOK models. The cautionary tale
+// is DeepSeek (measured 2026-09-07): it accepts the request with 200 and
+// silently ignores the image, so without this the cheapest text model wins the
+// route and the caller pays tokens for "I can't see the image".
+func (r ChatRequest) HasImages() bool {
+	for _, m := range r.Messages {
+		if m.Images > 0 {
+			return true
+		}
+	}
+	return false
+}
+
 // RequiresJSONSchema reports whether the caller demands strict structured
 // output (response_format:{"type":"json_schema"}). Plain {"type":"json_object"}
 // is widely supported and deliberately does NOT narrow routing.
@@ -347,6 +369,28 @@ func EmulatesJSONSchema(m models.LlmModel, req ChatRequest) bool {
 // injecting the API key resolved from the model's APIKeyRef env var. Returns
 // the upstream response for the handler to stream/relay.
 func Proxy(m models.LlmModel, rawBody []byte) (*http.Response, error) {
+	out, err := PrepareBody(m, rawBody)
+	if err != nil {
+		return nil, err
+	}
+
+	url := strings.TrimRight(m.APIBaseURL, "/") + "/chat/completions"
+	req, err := http.NewRequest(http.MethodPost, url, bytes.NewReader(out))
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	if key := KeyResolver(m.APIKeyRef); key != "" {
+		req.Header.Set("Authorization", "Bearer "+key)
+	}
+	return httpClient.Do(req)
+}
+
+// PrepareBody applies every per-model rewrite to the raw request body: model id,
+// router-field stripping, max_tokens translation, content-block flattening,
+// json_schema emulation, custom system prompt, no_exec, stream usage. Split
+// from Proxy so the rewrites are unit-testable without a network.
+func PrepareBody(m models.LlmModel, rawBody []byte) ([]byte, error) {
 	// Rewrite the "model" field to the upstream id; strip router-only fields.
 	var body map[string]any
 	if err := json.Unmarshal(rawBody, &body); err != nil {
@@ -355,6 +399,20 @@ func Proxy(m models.LlmModel, rawBody []byte) (*http.Response, error) {
 	body["model"] = m.ModelID
 	delete(body, "tier")
 	delete(body, "requires_mcp")
+
+	// OpenAI's reasoning models (measured 2026-09-07 on gpt-6-astra) reject the
+	// legacy max_tokens with 400 "Unsupported parameter ... Use
+	// 'max_completion_tokens' instead", and every client we route sends
+	// max_tokens. Translate it for the openai provider; other providers keep
+	// the standard field.
+	if m.Provider == "openai" {
+		if v, ok := body["max_tokens"]; ok {
+			if _, has := body["max_completion_tokens"]; !has {
+				body["max_completion_tokens"] = v
+			}
+			delete(body, "max_tokens")
+		}
+	}
 
 	// Reduce content blocks to the variants every provider implements, before
 	// anything else appends to messages.
@@ -397,21 +455,7 @@ func Proxy(m models.LlmModel, rawBody []byte) (*http.Response, error) {
 		body["stream_options"] = map[string]any{"include_usage": true}
 	}
 
-	out, err := json.Marshal(body)
-	if err != nil {
-		return nil, err
-	}
-
-	url := strings.TrimRight(m.APIBaseURL, "/") + "/chat/completions"
-	req, err := http.NewRequest(http.MethodPost, url, bytes.NewReader(out))
-	if err != nil {
-		return nil, err
-	}
-	req.Header.Set("Content-Type", "application/json")
-	if key := KeyResolver(m.APIKeyRef); key != "" {
-		req.Header.Set("Authorization", "Bearer "+key)
-	}
-	return httpClient.Do(req)
+	return json.Marshal(body)
 }
 
 // ExtractPrompt returns the last user message and the concatenated system
@@ -436,6 +480,10 @@ func ContextChars(msgs []Message) int {
 	n := 0
 	for _, m := range msgs {
 		n += len(m.Content) + 8
+		// An image is not free context: vision providers bill it as roughly
+		// 700-1700 tokens depending on size. Charge a flat ~800 tokens' worth
+		// of chars so a many-image request doesn't undersize its context fit.
+		n += m.Images * 3200
 	}
 	return n
 }

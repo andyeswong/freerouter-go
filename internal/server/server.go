@@ -128,6 +128,7 @@ func (s *Server) chat(c *gin.Context) {
 		MaxTokens:          req.MaxTokens,
 		ContextChars:       ctxChars,
 		HasTools:           req.HasTools(),
+		RequiresVision:     req.HasImages(),
 		RequiresJSONSchema: req.RequiresJSONSchema(),
 		Tier:               models.Tier(req.Tier),
 	})
@@ -380,7 +381,10 @@ func (s *Server) adminScan(c *gin.Context) {
 		c.JSON(404, gin.H{"error": "not found"})
 		return
 	}
-	probe := []byte(`{"model":"` + m.ModelID + `","messages":[{"role":"user","content":"ping"}],"max_tokens":1}`)
+	// 512, not 1: a reasoning model (gpt-6-astra, measured 2026-09-07) spends
+	// its whole budget thinking and errors out on a 1-token cap, reading as a
+	// false "degraded". Proxy translates max_tokens for providers that need it.
+	probe := []byte(`{"model":"` + m.ModelID + `","messages":[{"role":"user","content":"ping"}],"max_tokens":512}`)
 	resp, err := providers.Proxy(*m, probe)
 	if err != nil {
 		m.Health = models.HealthDown

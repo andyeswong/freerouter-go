@@ -15,6 +15,7 @@ type Request struct {
 	MaxTokens          int
 	ContextChars       int  // total chars across ALL messages (for context sizing); 0 = derive from prompt+system
 	HasTools           bool // request carries function-calling tools → only ToolsOK models
+	RequiresVision     bool // request carries image_url parts → only VisionOK models
 	RequiresJSONSchema bool // response_format=json_schema → only JSONSchemaOK models
 
 	// Optional declared metadata (data-driven path, preferred over heuristics).
@@ -38,6 +39,11 @@ var ErrNoCandidate = errors.New("no eligible model for request")
 // ErrNoJSONSchemaModel names the structured-output case specifically: the
 // schema is emulated by instruction, which needs a model that answers plainly
 // (tools_ok), so the fix is to enable one — not to shrink the request.
+// ErrNoVisionModel names the multimodal case: the request carries images and
+// no enabled vision_ok model can serve its tier/context. Enabling one (or
+// marking a capable model vision_ok) is the fix.
+var ErrNoVisionModel = errors.New("no eligible model can serve an image request (needs an enabled vision_ok model)")
+
 var ErrNoJSONSchemaModel = errors.New("no eligible model can serve a json_schema request (needs an enabled tools_ok model)")
 
 // MaxOutputClamp caps the caller-supplied max_output used for the context-fit
@@ -95,6 +101,7 @@ func (rt *Router) Route(req Request) (*Decision, error) {
 	cands, err := rt.repo.CandidatesFor(models.CandidateQuery{
 		Tier:               tier,
 		HasTools:           req.HasTools,
+		RequiresVision:     req.RequiresVision,
 		RequiresJSONSchema: req.RequiresJSONSchema,
 		ContextChars:       ctxChars,
 		MaxOutput:          maxOut,
@@ -116,6 +123,9 @@ func (rt *Router) Route(req Request) (*Decision, error) {
 		pick = &cands[0]
 	}
 	if pick == nil {
+		if req.RequiresVision {
+			return nil, ErrNoVisionModel
+		}
 		if req.RequiresJSONSchema {
 			return nil, ErrNoJSONSchemaModel
 		}

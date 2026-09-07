@@ -202,3 +202,82 @@ func TestFileBlockCountsTowardContext(t *testing.T) {
 		t.Error("a file block measured as an empty context")
 	}
 }
+
+// --- vision routing + per-provider rewrites (2026-09-07) ---
+
+func TestHasImagesCountsImageURLParts(t *testing.T) {
+	raw := `{"model":"auto","messages":[
+	 {"role":"user","content":[
+	   {"type":"text","text":"what is this?"},
+	   {"type":"image_url","image_url":{"url":"data:image/png;base64,AAAA"}}]}]}`
+	var req ChatRequest
+	if err := json.Unmarshal([]byte(raw), &req); err != nil {
+		t.Fatal(err)
+	}
+	if !req.HasImages() {
+		t.Fatal("expected HasImages=true for image_url content part")
+	}
+	if req.Messages[0].Content != "what is this?" {
+		t.Fatalf("text flattening broken: %q", req.Messages[0].Content)
+	}
+	// An image must add context weight (vision providers bill it as tokens).
+	if got := ContextChars(req.Messages); got < 3200 {
+		t.Fatalf("image not charged in ContextChars: %d", got)
+	}
+}
+
+func TestHasImagesFalseForPlainText(t *testing.T) {
+	raw := `{"model":"auto","messages":[{"role":"user","content":"hola"}]}`
+	var req ChatRequest
+	if err := json.Unmarshal([]byte(raw), &req); err != nil {
+		t.Fatal(err)
+	}
+	if req.HasImages() {
+		t.Fatal("expected HasImages=false")
+	}
+}
+
+func TestPrepareBodyTranslatesMaxTokensForOpenAI(t *testing.T) {
+	m := models.LlmModel{Provider: "openai", ModelID: "gpt-6-astra"}
+	out, err := PrepareBody(m, []byte(`{"model":"auto","max_tokens":500,"messages":[{"role":"user","content":"hi"}]}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var body map[string]any
+	if err := json.Unmarshal(out, &body); err != nil {
+		t.Fatal(err)
+	}
+	if _, has := body["max_tokens"]; has {
+		t.Fatal("max_tokens must be stripped for openai provider")
+	}
+	if v, _ := body["max_completion_tokens"].(float64); v != 500 {
+		t.Fatalf("max_completion_tokens = %v, want 500", body["max_completion_tokens"])
+	}
+}
+
+func TestPrepareBodyKeepsMaxTokensForOtherProviders(t *testing.T) {
+	m := models.LlmModel{Provider: "deepseek", ModelID: "deepseek-v4-flash"}
+	out, err := PrepareBody(m, []byte(`{"model":"auto","max_tokens":500,"messages":[{"role":"user","content":"hi"}]}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var body map[string]any
+	_ = json.Unmarshal(out, &body)
+	if v, _ := body["max_tokens"].(float64); v != 500 {
+		t.Fatalf("max_tokens = %v, want 500 untouched", body["max_tokens"])
+	}
+}
+
+func TestPrepareBodyKeepsImageURLBlocks(t *testing.T) {
+	m := models.LlmModel{Provider: "minimax", ModelID: "MiniMax-M3"}
+	raw := `{"model":"auto","messages":[{"role":"user","content":[
+	  {"type":"text","text":"describe"},
+	  {"type":"image_url","image_url":{"url":"data:image/png;base64,AAAA"}}]}]}`
+	out, err := PrepareBody(m, []byte(raw))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(out), `"image_url"`) {
+		t.Fatal("image_url block must survive PrepareBody for the vision provider")
+	}
+}
