@@ -281,3 +281,100 @@ func TestPrepareBodyKeepsImageURLBlocks(t *testing.T) {
 		t.Fatal("image_url block must survive PrepareBody for the vision provider")
 	}
 }
+
+// --- /v1/responses adapter (2026-09-07) ---
+
+func TestTranslateChatToResponses(t *testing.T) {
+	body := map[string]any{
+		"model":      "gpt-6-astra",
+		"max_tokens": float64(500),
+		"tools": []any{map[string]any{"type": "function", "function": map[string]any{
+			"name": "act", "description": "click", "parameters": map[string]any{"type": "object"}}}},
+		"messages": []any{
+			map[string]any{"role": "user", "content": "Click Continue"},
+			map[string]any{"role": "assistant", "content": "", "tool_calls": []any{map[string]any{
+				"id": "call_1", "type": "function", "function": map[string]any{
+					"name": "act", "arguments": `{"role":"button"}`}}}},
+			map[string]any{"role": "tool", "tool_call_id": "call_1", "content": `{"ok":true}`},
+			map[string]any{"role": "user", "content": []any{
+				map[string]any{"type": "text", "text": "and this?"},
+				map[string]any{"type": "image_url", "image_url": map[string]any{"url": "data:image/png;base64,AA"}},
+			}},
+		},
+	}
+	out, err := TranslateChatToResponses(body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out["max_output_tokens"] != float64(500) {
+		t.Fatalf("max_output_tokens=%v", out["max_output_tokens"])
+	}
+	tools := out["tools"].([]any)
+	tf := tools[0].(map[string]any)
+	if tf["name"] != "act" || tf["function"] != nil {
+		t.Fatalf("tools not flattened: %v", tf)
+	}
+	input := out["input"].([]any)
+	if len(input) != 4 {
+		t.Fatalf("input len=%d want 4", len(input))
+	}
+	if fc := input[1].(map[string]any); fc["type"] != "function_call" || fc["call_id"] != "call_1" {
+		t.Fatalf("function_call item wrong: %v", fc)
+	}
+	if fo := input[2].(map[string]any); fo["type"] != "function_call_output" || fo["output"] != `{"ok":true}` {
+		t.Fatalf("function_call_output wrong: %v", fo)
+	}
+	parts := input[3].(map[string]any)["content"].([]any)
+	if parts[0].(map[string]any)["type"] != "input_text" || parts[1].(map[string]any)["type"] != "input_image" {
+		t.Fatalf("content parts wrong: %v", parts)
+	}
+	if parts[1].(map[string]any)["image_url"] != "data:image/png;base64,AA" {
+		t.Fatalf("image_url not unwrapped: %v", parts[1])
+	}
+}
+
+func TestTranslateResponsesToChat(t *testing.T) {
+	upstream := []byte(`{"id":"resp_1","status":"completed","output":[
+	 {"type":"reasoning"},
+	 {"type":"function_call","call_id":"c9","name":"act","arguments":"{\"a\":1}"},
+	 {"type":"message","content":[{"type":"output_text","text":"done"}]}],
+	 "usage":{"input_tokens":10,"output_tokens":5,"total_tokens":15}}`)
+	chat, err := TranslateResponsesToChat(upstream, "gpt-6-astra")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var d map[string]any
+	if err := json.Unmarshal(chat, &d); err != nil {
+		t.Fatal(err)
+	}
+	ch := d["choices"].([]any)[0].(map[string]any)
+	if ch["finish_reason"] != "tool_calls" {
+		t.Fatalf("finish=%v", ch["finish_reason"])
+	}
+	msg := ch["message"].(map[string]any)
+	tc := msg["tool_calls"].([]any)[0].(map[string]any)
+	if tc["id"] != "c9" || tc["function"].(map[string]any)["name"] != "act" {
+		t.Fatalf("tool_call wrong: %v", tc)
+	}
+	if msg["content"] != "done" {
+		t.Fatalf("content=%v", msg["content"])
+	}
+	u := d["usage"].(map[string]any)
+	if u["prompt_tokens"] != float64(10) || u["completion_tokens"] != float64(5) {
+		t.Fatalf("usage wrong: %v", u)
+	}
+}
+
+func TestChatToSSEShape(t *testing.T) {
+	chat := []byte(`{"id":"x","model":"m","choices":[{"index":0,"message":{"role":"assistant","content":"hola"},"finish_reason":"stop"}],"usage":{"prompt_tokens":1,"completion_tokens":2,"total_tokens":3}}`)
+	sse := string(chatToSSE(chat))
+	if !strings.Contains(sse, `"delta":{"content":"hola"`) && !strings.Contains(sse, `"content":"hola"`) {
+		t.Fatalf("delta missing content: %s", sse)
+	}
+	if !strings.HasSuffix(strings.TrimSpace(sse), "data: [DONE]") {
+		t.Fatalf("no DONE terminator")
+	}
+	if u := ParseUsage([]byte(sse)); u.TotalTokens != 3 {
+		t.Fatalf("ParseUsage on synthetic SSE = %+v", u)
+	}
+}

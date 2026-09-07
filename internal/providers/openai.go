@@ -369,6 +369,11 @@ func EmulatesJSONSchema(m models.LlmModel, req ChatRequest) bool {
 // injecting the API key resolved from the model's APIKeyRef env var. Returns
 // the upstream response for the handler to stream/relay.
 func Proxy(m models.LlmModel, rawBody []byte) (*http.Response, error) {
+	// openai-responses models speak a different endpoint and grammar; the
+	// adapter returns a chat-shaped synthetic response so nothing else changes.
+	if m.Provider == ProviderOpenAIResponses {
+		return proxyViaResponses(m, rawBody)
+	}
 	out, err := PrepareBody(m, rawBody)
 	if err != nil {
 		return nil, err
