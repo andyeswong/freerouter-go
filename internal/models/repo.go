@@ -19,6 +19,7 @@ type CandidateQuery struct {
 	ContextChars       int     // total chars across ALL messages; 0 = skip context filter
 	MaxOutput          int     // tokens to reserve for the completion
 	Margin             float64 // safety multiplier on estimated input tokens (default 1.2)
+	Name               string  // non-empty → only the model with exactly this name
 }
 
 // CandidatesFor returns eligible models ordered cheapest-sufficient first.
@@ -38,6 +39,9 @@ func (r *Repo) CandidatesFor(q CandidateQuery) ([]LlmModel, error) {
 	tx := r.db.Where("enabled = ?", true).
 		Where("tier_max >= ?", q.Tier)
 
+	if q.Name != "" {
+		tx = tx.Where("name = ?", q.Name)
+	}
 	if q.HasTools {
 		// Exclude models that break stateless function-calling clients.
 		tx = tx.Where("tools_ok = ?", true)
@@ -80,6 +84,17 @@ func (r *Repo) CandidatesFor(q CandidateQuery) ([]LlmModel, error) {
 	var out []LlmModel
 	err := tx.Order(order).Find(&out).Error
 	return out, err
+}
+
+// GetByName returns the model with exactly that name, or nil if there is none.
+// Find with a limit rather than First: an unknown name is ordinary client input
+// and must not be logged as a "record not found" error.
+func (r *Repo) GetByName(name string) (*LlmModel, error) {
+	var rows []LlmModel
+	if err := r.db.Where("name = ?", name).Limit(1).Find(&rows).Error; err != nil || len(rows) == 0 {
+		return nil, err
+	}
+	return &rows[0], nil
 }
 
 // UpdateCharsPerToken folds an observed ratio into the model's EMA. Observations
