@@ -18,7 +18,17 @@ type PinError struct {
 func (e *PinError) Error() string { return e.Message }
 
 func pinError(status int, code, format, name string) *PinError {
-	return &PinError{Status: status, Code: code, Message: fmt.Sprintf(format, name)}
+	return &PinError{Status: status, Code: code, Message: fmt.Sprintf(format, ShortName(name))}
+}
+
+// ShortName cuts a model name sent by a client to a length that is safe to echo
+// back and to store.
+func ShortName(name string) string {
+	const limit = 100
+	if r := []rune(name); len(r) > limit {
+		return string(r[:limit]) + "…"
+	}
+	return name
 }
 
 // Pin resolves the model a caller asked for by name. It returns exactly that
@@ -46,17 +56,7 @@ func (rt *Router) Pin(name string, req Request) (*Decision, error) {
 	if ctxChars == 0 {
 		ctxChars = len(req.SystemPrompt) + len(req.Prompt)
 	}
-	// The same context filter the automatic route uses, narrowed to one model.
-	fits, err := rt.repo.CandidatesFor(models.CandidateQuery{
-		Name:         name,
-		ContextChars: ctxChars,
-		MaxOutput:    min(req.MaxTokens, MaxOutputClamp),
-		Margin:       1.2,
-	})
-	if err != nil {
-		return nil, err
-	}
-	if len(fits) == 0 {
+	if !canFit(m, ctxChars, min(req.MaxTokens, MaxOutputClamp)) {
 		return nil, pinError(http.StatusBadRequest, "context_length_exceeded", "the request (input plus max_tokens) does not fit in the context window of model %q", name)
 	}
 
@@ -67,4 +67,17 @@ func (rt *Router) Pin(name string, req Request) (*Decision, error) {
 	}
 	rt.computeSavings(d, int(float64(ctxChars)/cpt), req.MaxTokens)
 	return d, nil
+}
+
+// canFit reports false only for a request that clearly cannot fit the model's
+// window. It is deliberately looser than the automatic route, which can move to
+// a larger model: the learned chars_per_token sinks with tool-heavy traffic
+// (tool definitions are billed as tokens but are not part of ContextChars), so
+// the estimate assumes at least 4 chars per token and adds no safety margin.
+// The provider judges the borderline cases.
+func canFit(m *models.LlmModel, ctxChars, maxOutput int) bool {
+	if m.ContextWindow == 0 {
+		return true
+	}
+	return float64(ctxChars)/max(m.CharsPerToken, 4)+float64(maxOutput) <= float64(m.ContextWindow)
 }

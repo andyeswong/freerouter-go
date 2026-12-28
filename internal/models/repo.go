@@ -19,7 +19,6 @@ type CandidateQuery struct {
 	ContextChars       int     // total chars across ALL messages; 0 = skip context filter
 	MaxOutput          int     // tokens to reserve for the completion
 	Margin             float64 // safety multiplier on estimated input tokens (default 1.2)
-	Name               string  // non-empty → only the model with exactly this name
 }
 
 // CandidatesFor returns eligible models ordered cheapest-sufficient first.
@@ -39,9 +38,6 @@ func (r *Repo) CandidatesFor(q CandidateQuery) ([]LlmModel, error) {
 	tx := r.db.Where("enabled = ?", true).
 		Where("tier_max >= ?", q.Tier)
 
-	if q.Name != "" {
-		tx = tx.Where("name = ?", q.Name)
-	}
 	if q.HasTools {
 		// Exclude models that break stateless function-calling clients.
 		tx = tx.Where("tools_ok = ?", true)

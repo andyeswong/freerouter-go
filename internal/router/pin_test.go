@@ -96,3 +96,32 @@ func TestPinContextMessageMentionsMaxTokens(t *testing.T) {
 		t.Fatalf("got %v, want context_length_exceeded mentioning max_tokens", err)
 	}
 }
+
+// The learned chars_per_token sinks with tool-heavy traffic, and a pinned request
+// has no other model to go to: only what clearly cannot fit is rejected.
+func TestPinRejectsOnlyWhatClearlyCannotFit(t *testing.T) {
+	rt := pinRouter(t)
+	for _, mm := range []models.LlmModel{
+		{Name: "skewed", ModelID: "s", Enabled: true, ContextWindow: 200000, CharsPerToken: 1.6},
+		{Name: "dense", ModelID: "d", Enabled: true, ContextWindow: 200000, CharsPerToken: 6},
+	} {
+		if err := rt.repo.Create(&mm); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, tc := range []struct {
+		model string
+		chars int
+		fits  bool
+	}{
+		{"skewed", 400_000, true},  // ~100k tokens, far inside the window
+		{"skewed", 640_000, true},  // borderline: the provider decides
+		{"skewed", 800_000, false}, // 200k tokens plus max_tokens
+		{"dense", 900_000, true},   // a learned ratio above 4 still counts
+	} {
+		_, err := rt.Pin(tc.model, Request{ContextChars: tc.chars, MaxTokens: 32000})
+		if (err == nil) != tc.fits {
+			t.Errorf("%s with %d chars: err=%v, want fits=%v", tc.model, tc.chars, err, tc.fits)
+		}
+	}
+}

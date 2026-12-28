@@ -9,6 +9,7 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/gin-gonic/gin"
 	"github.com/glebarez/sqlite"
@@ -255,4 +256,16 @@ func TestListModelsByChoice(t *testing.T) {
 			t.Errorf("allow=%v: disabled model listed=%v, want %v", tc.allow, got, tc.showOff)
 		}
 	}
+}
+
+// A rejected model name is client input: it must not be echoed or stored whole.
+func TestRejectedModelNameIsTruncated(t *testing.T) {
+	f := chatFixture(t)
+	_, plain := f.token(t, true)
+	w := f.chat(plain, strings.Repeat("ñ", 100_000))
+	if w.Code != http.StatusNotFound || w.Body.Len() > 1000 || !utf8.Valid(w.Body.Bytes()) {
+		t.Fatalf("status=%d, body of %d bytes", w.Code, w.Body.Len())
+	}
+	want := strings.Repeat("ñ", 100) + "…"
+	f.waitRecord(t, func(r usage.Record) bool { return r.Status == http.StatusNotFound && r.Model == want })
 }

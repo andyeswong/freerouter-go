@@ -151,7 +151,7 @@ func (s *Server) chat(c *gin.Context) {
 		var rejected *router.PinError
 		if errors.As(err, &rejected) {
 			if tok, ok := auth.TokenFromCtx(c); ok {
-				go s.recordFailure(tok, req.Model, 0, "pinned", rejected.Status, int(time.Since(start).Milliseconds()), 0)
+				go s.recordFailure(tok, router.ShortName(req.Model), 0, "pinned", rejected.Status, int(time.Since(start).Milliseconds()), 0)
 			}
 			c.JSON(rejected.Status, gin.H{"error": gin.H{"message": rejected.Message, "type": "invalid_request_error", "code": rejected.Code}})
 			return
