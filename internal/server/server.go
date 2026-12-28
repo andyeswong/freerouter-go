@@ -87,6 +87,7 @@ func (s *Server) Engine() *gin.Engine {
 		admin.POST("/tokens/:id/revoke", s.tokenRevoke)
 		admin.POST("/tokens/:id/enable", s.tokenEnable)
 		admin.PUT("/tokens/:id/limits", s.tokenSetLimits)
+		admin.PUT("/tokens/:id/model-choice", s.tokenSetModelChoice)
 
 		admin.GET("/usage", s.usageReport)
 		admin.GET("/usage/recent", s.usageRecent)
@@ -424,6 +425,33 @@ func (s *Server) tokenList(c *gin.Context) {
 		out = append(out, row)
 	}
 	c.JSON(200, out)
+}
+
+// tokenSetModelChoice turns a token's ability to name its model on or off.
+// The next request already sees the change: tokens are read on every call.
+func (s *Server) tokenSetModelChoice(c *gin.Context) {
+	id, _ := strconv.Atoi(c.Param("id"))
+	var body struct {
+		Allow *bool `json:"allow"`
+	}
+	if err := c.ShouldBindJSON(&body); err != nil || body.Allow == nil {
+		c.JSON(400, gin.H{"error": `body must be {"allow": true} or {"allow": false}`})
+		return
+	}
+	if err := s.tokens.SetModelChoice(uint(id), *body.Allow); err != nil {
+		c.JSON(500, gin.H{"error": err.Error()})
+		return
+	}
+	tok, err := s.tokens.Get(uint(id))
+	if err != nil {
+		c.JSON(404, gin.H{"error": "not found"})
+		return
+	}
+	row := tokenWithQuota{ApiToken: *tok}
+	if s.quota != nil {
+		row.Quota = s.quota.Snapshot(tok.ID, quota.LimitsOf(tok))
+	}
+	c.JSON(200, row)
 }
 
 // tokenSetLimits updates a token's ceilings. Omitted fields keep their current
