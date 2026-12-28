@@ -86,3 +86,13 @@ func TestPinRejections(t *testing.T) {
 		}
 	}
 }
+
+// max_tokens counts against the window, so even a short prompt can be rejected:
+// the message has to say why.
+func TestPinContextMessageMentionsMaxTokens(t *testing.T) {
+	_, err := pinRouter(t).Pin("minimax", Request{ContextChars: 4, MaxTokens: 5000})
+	var pe *PinError
+	if !errors.As(err, &pe) || pe.Code != "context_length_exceeded" || !strings.Contains(pe.Message, "max_tokens") {
+		t.Fatalf("got %v, want context_length_exceeded mentioning max_tokens", err)
+	}
+}

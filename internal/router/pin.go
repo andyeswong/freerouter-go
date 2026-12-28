@@ -57,7 +57,7 @@ func (rt *Router) Pin(name string, req Request) (*Decision, error) {
 		return nil, err
 	}
 	if len(fits) == 0 {
-		return nil, pinError(http.StatusBadRequest, "context_length_exceeded", "the request does not fit in the context window of model %q", name)
+		return nil, pinError(http.StatusBadRequest, "context_length_exceeded", "the request (input plus max_tokens) does not fit in the context window of model %q", name)
 	}
 
 	d := &Decision{Model: *m, Confidence: 1, Method: "pinned", Reason: "pinned by caller"}

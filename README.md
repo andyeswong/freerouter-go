@@ -148,10 +148,11 @@ FreeRouter rejects the request, without calling any provider, with
 | 404    | `model_not_found`         | no model with that name                          |
 | 404    | `model_disabled`          | the model is switched off                        |
 | 400    | `model_not_capable`       | it cannot handle the tools, JSON schema or images sent |
-| 400    | `context_length_exceeded` | the request does not fit in its context window   |
+| 400    | `context_length_exceeded` | input plus `max_tokens` does not fit in its context window |
 
-Provider errors (such as 429) are passed through. Usage records for these
-requests show method `pinned` and tier `0`.
+Provider error responses (such as 429) are passed through and, as with automatic
+routing, leave no usage record. Served and rejected requests that name a model are
+recorded with method `pinned` and tier `0`.
 
 ## License
 
