@@ -57,8 +57,8 @@ OpenAI-compatible surface + a small admin API for the vademécum.
 | Method | Path                       | Purpose                                            |
 |--------|----------------------------|----------------------------------------------------|
 | GET    | `/health`                  | liveness                                           |
-| GET    | `/v1/models`               | list routable models (OpenAI shape)                |
-| POST   | `/v1/chat/completions`     | classify → pick model → proxy (streaming passes through) |
+| GET    | `/v1/models`               | list routable models (OpenAI shape); only enabled ones for tokens that [choose](#choosing-a-model) |
+| POST   | `/v1/chat/completions`     | classify → pick model → proxy (streaming passes through); tokens that [choose](#choosing-a-model) may name the model |
 | GET    | `/admin/models`            | list vademécum                                     |
 | POST   | `/admin/models`            | add a model                                        |
 | PUT    | `/admin/models/:id`        | update a model                                     |
@@ -68,6 +68,7 @@ OpenAI-compatible surface + a small admin API for the vademécum.
 | POST   | `/admin/tokens`            | issue a token `{"name":"dev"}` → plaintext shown ONCE |
 | POST   | `/admin/tokens/:id/revoke` | disable a token                                    |
 | POST   | `/admin/tokens/:id/enable` | re-enable a token                                  |
+| PUT    | `/admin/tokens/:id/model-choice` | let a token name its model `{"allow":true}`  |
 | GET    | `/admin/usage`             | usage aggregated by user+model (`?user=&model=&from=&to=`) |
 | GET    | `/admin/usage/recent`      | raw usage records (`?limit=`)                      |
 | GET    | `/admin/secrets`           | list stored provider secrets (masked: name, preview, updated_at) |
@@ -115,6 +116,42 @@ The request body may declare routing intent, which overrides the classifier:
 
 Or use a prompt-prefix mode override: `/simple`, `/medium`, `/complex`,
 `/reason`, `/max` (also bracket form, e.g. `[simple]`).
+
+## Choosing a model
+
+By default FreeRouter picks the model and ignores the `model` field. An admin can
+let a token choose instead (off for every token until turned on):
+
+```bash
+curl -X PUT "$FRGO_URL/admin/tokens/3/model-choice" \
+  -H "Authorization: Bearer $FRGO_ADMIN_TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{"allow": true}'
+```
+
+Then send the model's FreeRouter name, as listed by `GET /v1/models`, not the
+provider's model id:
+
+```json
+{ "model": "minimax", "messages": [{ "role": "user", "content": "..." }] }
+```
+
+That model serves the request or the request fails; no other model takes its
+place. Tier hints, prompt-prefix overrides and load-balancing groups do not apply.
+An empty `model` or `"auto"` keeps automatic routing.
+
+FreeRouter rejects the request, without calling any provider, with
+`{"error": {"message", "type", "code"}}`:
+
+| Status | `code`                    | Reason                                           |
+|--------|---------------------------|--------------------------------------------------|
+| 404    | `model_not_found`         | no model with that name                          |
+| 404    | `model_disabled`          | the model is switched off                        |
+| 400    | `model_not_capable`       | it cannot handle the tools, JSON schema or images sent |
+| 400    | `context_length_exceeded` | the request does not fit in its context window   |
+
+Provider errors (such as 429) are passed through. Usage records for these
+requests show method `pinned` and tier `0`.
 
 ## License
 

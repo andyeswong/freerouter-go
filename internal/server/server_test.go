@@ -239,3 +239,20 @@ func TestPinnedIsRecordedAndToggleIsLive(t *testing.T) {
 	})
 	f.waitRecord(t, func(r usage.Record) bool { return r.Model == "no-existe" && r.Method == "pinned" && r.Status == 404 })
 }
+
+func TestListModelsByChoice(t *testing.T) {
+	f := chatFixture(t)
+	for _, tc := range []struct {
+		allow   bool
+		showOff bool
+	}{{false, true}, {true, false}} {
+		_, plain := f.token(t, tc.allow)
+		body := f.do("GET", "/v1/models", plain, "").Body.String()
+		if !strings.Contains(body, `"id":"caro"`) {
+			t.Errorf("allow=%v: an enabled model is missing: %s", tc.allow, body)
+		}
+		if got := strings.Contains(body, `"id":"apagado"`); got != tc.showOff {
+			t.Errorf("allow=%v: disabled model listed=%v, want %v", tc.allow, got, tc.showOff)
+		}
+	}
+}

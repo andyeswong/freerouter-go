@@ -338,8 +338,15 @@ func (s *Server) listModelsOpenAI(c *gin.Context) {
 		c.JSON(500, gin.H{"error": err.Error()})
 		return
 	}
+	// A token that names its model is only offered the ones it can actually get.
+	// Everyone else keeps seeing the full list.
+	tok, ok := auth.TokenFromCtx(c)
+	onlyEnabled := ok && tok.AllowModelChoice
 	data := make([]gin.H, 0, len(ms))
 	for _, m := range ms {
+		if onlyEnabled && !m.Enabled {
+			continue
+		}
 		data = append(data, gin.H{"id": m.Name, "object": "model", "owned_by": m.Provider})
 	}
 	c.JSON(200, gin.H{"object": "list", "data": data})
