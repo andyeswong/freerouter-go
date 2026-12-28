@@ -5,6 +5,7 @@ package server
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"io"
 	"log"
 	"os"
@@ -123,7 +124,7 @@ func (s *Server) chat(c *gin.Context) {
 
 	user, system := providers.ExtractPrompt(req.Messages)
 	ctxChars := providers.ContextChars(req.Messages)
-	decision, err := s.rt.Route(router.Request{
+	routeReq := router.Request{
 		Prompt:             user,
 		SystemPrompt:       system,
 		MaxTokens:          req.MaxTokens,
@@ -132,8 +133,29 @@ func (s *Server) chat(c *gin.Context) {
 		RequiresVision:     req.HasImages(),
 		RequiresJSONSchema: req.RequiresJSONSchema(),
 		Tier:               models.Tier(req.Tier),
-	})
+	}
+
+	// A token with model choice on gets exactly the model it names. Every other
+	// request, including one naming "" or "auto", is routed automatically.
+	pin := false
+	if tok, ok := auth.TokenFromCtx(c); ok {
+		pin = tok.AllowModelChoice && req.Model != "" && req.Model != "auto"
+	}
+	var decision *router.Decision
+	if pin {
+		decision, err = s.rt.Pin(req.Model, routeReq)
+	} else {
+		decision, err = s.rt.Route(routeReq)
+	}
 	if err != nil {
+		var rejected *router.PinError
+		if errors.As(err, &rejected) {
+			if tok, ok := auth.TokenFromCtx(c); ok {
+				go s.recordFailure(tok, req.Model, 0, "pinned", rejected.Status, int(time.Since(start).Milliseconds()), 0)
+			}
+			c.JSON(rejected.Status, gin.H{"error": gin.H{"message": rejected.Message, "type": "invalid_request_error", "code": rejected.Code}})
+			return
+		}
 		if tok, ok := auth.TokenFromCtx(c); ok {
 			go s.recordFailure(tok, "(no candidate)", 0, "", 503, int(time.Since(start).Milliseconds()), 0)
 		}
