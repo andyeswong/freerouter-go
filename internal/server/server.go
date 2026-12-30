@@ -5,6 +5,7 @@ package server
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"io"
 	"log"
 	"os"
@@ -87,6 +88,7 @@ func (s *Server) Engine() *gin.Engine {
 		admin.POST("/tokens/:id/revoke", s.tokenRevoke)
 		admin.POST("/tokens/:id/enable", s.tokenEnable)
 		admin.PUT("/tokens/:id/limits", s.tokenSetLimits)
+		admin.PUT("/tokens/:id/model-choice", s.tokenSetModelChoice)
 
 		admin.GET("/usage", s.usageReport)
 		admin.GET("/usage/recent", s.usageRecent)
@@ -122,7 +124,7 @@ func (s *Server) chat(c *gin.Context) {
 
 	user, system := providers.ExtractPrompt(req.Messages)
 	ctxChars := providers.ContextChars(req.Messages)
-	decision, err := s.rt.Route(router.Request{
+	routeReq := router.Request{
 		Prompt:             user,
 		SystemPrompt:       system,
 		MaxTokens:          req.MaxTokens,
@@ -131,8 +133,29 @@ func (s *Server) chat(c *gin.Context) {
 		RequiresVision:     req.HasImages(),
 		RequiresJSONSchema: req.RequiresJSONSchema(),
 		Tier:               models.Tier(req.Tier),
-	})
+	}
+
+	// A token with model choice on gets exactly the model it names. Every other
+	// request, including one naming "" or "auto", is routed automatically.
+	pin := false
+	if tok, ok := auth.TokenFromCtx(c); ok {
+		pin = tok.AllowModelChoice && req.Model != "" && req.Model != "auto"
+	}
+	var decision *router.Decision
+	if pin {
+		decision, err = s.rt.Pin(req.Model, routeReq)
+	} else {
+		decision, err = s.rt.Route(routeReq)
+	}
 	if err != nil {
+		var rejected *router.PinError
+		if errors.As(err, &rejected) {
+			if tok, ok := auth.TokenFromCtx(c); ok {
+				go s.recordFailure(tok, router.ShortName(req.Model), 0, "pinned", rejected.Status, int(time.Since(start).Milliseconds()), 0)
+			}
+			c.JSON(rejected.Status, gin.H{"error": gin.H{"message": rejected.Message, "type": "invalid_request_error", "code": rejected.Code}})
+			return
+		}
 		if tok, ok := auth.TokenFromCtx(c); ok {
 			go s.recordFailure(tok, "(no candidate)", 0, "", 503, int(time.Since(start).Milliseconds()), 0)
 		}
@@ -315,8 +338,15 @@ func (s *Server) listModelsOpenAI(c *gin.Context) {
 		c.JSON(500, gin.H{"error": err.Error()})
 		return
 	}
+	// A token that names its model is only offered the ones it can actually get.
+	// Everyone else keeps seeing the full list.
+	tok, ok := auth.TokenFromCtx(c)
+	onlyEnabled := ok && tok.AllowModelChoice
 	data := make([]gin.H, 0, len(ms))
 	for _, m := range ms {
+		if onlyEnabled && !m.Enabled {
+			continue
+		}
 		data = append(data, gin.H{"id": m.Name, "object": "model", "owned_by": m.Provider})
 	}
 	c.JSON(200, gin.H{"object": "list", "data": data})
@@ -424,6 +454,33 @@ func (s *Server) tokenList(c *gin.Context) {
 		out = append(out, row)
 	}
 	c.JSON(200, out)
+}
+
+// tokenSetModelChoice turns a token's ability to name its model on or off.
+// The next request already sees the change: tokens are read on every call.
+func (s *Server) tokenSetModelChoice(c *gin.Context) {
+	id, _ := strconv.Atoi(c.Param("id"))
+	var body struct {
+		Allow *bool `json:"allow"`
+	}
+	if err := c.ShouldBindJSON(&body); err != nil || body.Allow == nil {
+		c.JSON(400, gin.H{"error": `body must be {"allow": true} or {"allow": false}`})
+		return
+	}
+	if err := s.tokens.SetModelChoice(uint(id), *body.Allow); err != nil {
+		c.JSON(500, gin.H{"error": err.Error()})
+		return
+	}
+	tok, err := s.tokens.Get(uint(id))
+	if err != nil {
+		c.JSON(404, gin.H{"error": "not found"})
+		return
+	}
+	row := tokenWithQuota{ApiToken: *tok}
+	if s.quota != nil {
+		row.Quota = s.quota.Snapshot(tok.ID, quota.LimitsOf(tok))
+	}
+	c.JSON(200, row)
 }
 
 // tokenSetLimits updates a token's ceilings. Omitted fields keep their current

@@ -29,6 +29,11 @@ type ApiToken struct {
 	LimitDailyTokens   int64 `gorm:"default:0" json:"limit_daily_tokens"`
 	LimitWeeklyTokens  int64 `gorm:"default:0" json:"limit_weekly_tokens"`
 	LimitMonthlyTokens int64 `gorm:"default:0" json:"limit_monthly_tokens"`
+
+	// AllowModelChoice lets the token name the model that serves a request.
+	// Off by default: clients that already send a model name keep being routed
+	// automatically.
+	AllowModelChoice bool `gorm:"default:false" json:"allow_model_choice"`
 }
 
 // hashToken returns the hex sha256 of a plaintext token.
@@ -97,6 +102,11 @@ func (r *Repo) SetEnabled(id uint, enabled bool) error {
 func (r *Repo) Get(id uint) (*ApiToken, error) {
 	var tok ApiToken
 	return &tok, r.db.First(&tok, id).Error
+}
+
+// SetModelChoice turns model choice on or off for a token.
+func (r *Repo) SetModelChoice(id uint, allow bool) error {
+	return r.db.Model(&ApiToken{}).Where("id = ?", id).Update("allow_model_choice", allow).Error
 }
 
 // SetLimits updates the per-window token ceilings. A nil pointer leaves that

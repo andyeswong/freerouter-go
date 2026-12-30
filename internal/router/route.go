@@ -27,7 +27,7 @@ type Decision struct {
 	Model       models.LlmModel
 	Tier        models.Tier
 	Confidence  float64
-	Method      string // "declared" | "override" | "heuristic"
+	Method      string // "declared" | "override" | "heuristic" | "pinned"
 	CostEstimate float64
 	BaselineCost float64
 	Savings      float64 // fraction [0,1] vs most-expensive enabled model

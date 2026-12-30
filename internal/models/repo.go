@@ -82,6 +82,17 @@ func (r *Repo) CandidatesFor(q CandidateQuery) ([]LlmModel, error) {
 	return out, err
 }
 
+// GetByName returns the model with exactly that name, or nil if there is none.
+// Find with a limit rather than First: an unknown name is ordinary client input
+// and must not be logged as a "record not found" error.
+func (r *Repo) GetByName(name string) (*LlmModel, error) {
+	var rows []LlmModel
+	if err := r.db.Where("name = ?", name).Limit(1).Find(&rows).Error; err != nil || len(rows) == 0 {
+		return nil, err
+	}
+	return &rows[0], nil
+}
+
 // UpdateCharsPerToken folds an observed ratio into the model's EMA. Observations
 // outside a sane range are ignored (provider quirks / bad data). alpha in (0,1].
 func (r *Repo) UpdateCharsPerToken(id uint, observed, alpha float64) error {
